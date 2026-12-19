@@ -123,6 +123,22 @@ unchanged() {
     [[ -f $STATE_DIR/$SET.input && $(<"$STATE_DIR/$SET.input") == "$FINGERPRINT" ]]
 }
 
+# The input matches the newest archive, so an earlier run's FAIL is over. That FAIL
+# also overwrote what was known about the push, so Drive is asked again.
+clear_failure() {
+    local newest remote
+    read_status "$SET"
+    [[ $ST_local == FAIL ]] || return 0
+    newest=$(local_archives "$SET_LOCAL" "$SET" | tail -1)
+    if [[ $SET_PUSH == no ]]; then
+        write_status "$SET" "$LOCAL_STATE" OFF "$newest" "unchanged since this archive (push = no)"
+    elif remote=$(drive_size "$SET_DRIVE" "$newest") && [[ $remote == "$(stat -c %s "$SET_LOCAL/$newest")" ]]; then
+        write_status "$SET" "$LOCAL_STATE" OK "$newest" "unchanged since this archive, which is on Drive"
+    else
+        write_status "$SET" "$LOCAL_STATE" PENDING "$newest" "not confirmed on Drive after a failed run"
+    fi
+}
+
 check_forbid() { # INDEX_FILE
     local pat hit
     for pat in "${SET_FORBID[@]}"; do
@@ -156,6 +172,7 @@ make_archive() {
     if unchanged; then
         log "input unchanged since the last archive; no new archive"
         date +%s >"$STATE_DIR/$SET.checked"
+        clear_failure
         return 1
     fi
     [[ -z $FINGERPRINT && ( $SET_MODE == file || $SET_ON_CHANGE == yes ) ]] && FINGERPRINT=$(fingerprint)

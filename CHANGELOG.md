@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.1 (2026-12-19)
+
+- A "last backup FAILED" warning now clears after the next good run, even if none of your
+  files had changed.
+- An upload still waiting when a backup fails is no longer forgotten; the next good run
+  finishes it.
+
 ## 2.2.0 (2026-11-18)
 
 - New `keep_mirror = N` (or `default_keep_mirror` for all sets): keep only the newest N
