@@ -1,5 +1,61 @@
 # Changelog
 
+## 2.3.0 (2026-12-22)
+
+### When you upgrade
+
+- Run `bash install.sh` from the new version. The kit now lives in `~/.local/share/bpd-kit`, so you
+  can delete the download. With a git clone, run it after every `git pull`.
+- **If you back up your home folder, check what is left out:** run `bpd-doctor`. Earlier versions of
+  `bpd-init` left out `~/Downloads` and `~/snap` without telling you. `~/snap` holds the settings
+  and data of apps installed as snaps. To back them up, delete their `exclude =` lines in
+  `~/.config/bpd-backup/sets/SET.conf`.
+- Your next backup may be smaller, and you may get the new "much smaller" warning once. This happens
+  if an `exclude =` line was ignored before, or if the backup contained the archives of your other
+  sets. Those are now left out.
+- If other people use this computer, run `chmod -R go= ~/backups`. New backups are readable only
+  by you; older ones keep their permissions.
+- Interrupted test restores from earlier versions may still take up space. Delete what you do not
+  need in `~/.cache/bpd-backup/drill`.
+
+### New
+
+- A backup less than half its normal size warns you, and no old copies are removed until you check.
+  If it is right, run `bpd-backup --accept SET`, or set `may_shrink = yes` for that set.
+- A file that cannot be read no longer stops the backup. The rest is backed up and marked `PARTIAL`,
+  and the warning names the file. No old copies are removed from Drive until you settle it.
+- `bpd-init` lists what a home backup can leave out, such as caches and the trash, and asks first.
+- `bpd-init` can be run again after an interruption, and asks for your saved key on a reinstalled computer.
+- `bpd-doctor` lists what each backup leaves out.
+- On a new computer, `bpd-restore` with no name lists your backups on Drive. A wrong `--only` path tells you the right one.
+- If you see backup warnings when you open a terminal, you are now also warned if the kit goes missing.
+  `install.sh` offers to update the line in `~/.bashrc` or `~/.zshrc`.
+- `install.sh --uninstall` offers to turn off the timers, and removes the Dolphin menu (KDE).
+
+### Changed
+
+- Uploads and downloads may take 24 hours, up from 3 and 4. If you edited the timer's service,
+  `bpd-doctor` tells you what to change.
+- `install.sh` shows the CLI's SHA-512 and asks before running it, and asks before changing your PATH.
+- Closing the terminal or pressing Ctrl-C stops the upload.
+- A backup started by the timer waits about a minute for the network.
+- A set with both `only_on_change = yes` and `exclude =` makes one extra backup after you upgrade.
+
+### Fixed
+
+- `scratch = yes` could delete the backup it had just made if `local` was inside `source`. That is now refused.
+- `bpd-restore --only Documents` also restored every other folder called `Documents`.
+- `bpd-send` and the Dolphin menu called an edited file "confirmed" when Drive had kept the old version.
+  To replace files, set `send_conflict = replace` in `settings.conf`.
+- `exclude = ~/Videos` and `exclude = ./Videos/` were ignored.
+- `keep = 010` kept 8 copies, not 10.
+- Interrupted backups, mirror copies and test restores left large hidden files behind. The next run removes them.
+- `only_on_change = yes` made a new backup when only something left out had changed.
+- `forbid =` with `mode = file` let through a file it could not read. It now stops the backup.
+- An upload that had arrived but was not confirmed was sent again.
+- A test restore failed if a file name contained a line break.
+- Relative paths for `source`, `local` or a key are now an error, as is an `exclude =` path outside the source.
+
 ## 2.2.1 (2026-12-19)
 
 - A "last backup FAILED" warning now clears after the next good run, even if none of your

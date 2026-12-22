@@ -1,0 +1,1 @@
+if [ -x ~/.local/bin/bpd-check ]; then ~/.local/bin/bpd-check; else echo '! bpd-check is missing, so nothing is watching your backups. Run the install.sh of backup-kit-for-proton-drive again.'; fi

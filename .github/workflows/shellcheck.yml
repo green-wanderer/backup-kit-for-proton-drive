@@ -21,4 +21,4 @@ jobs:
       - name: Run ShellCheck
         run: |
           shellcheck --version
-          shellcheck bin/* install.sh lib/common.sh
+          shellcheck bin/* install.sh lib/common.sh tests/*

@@ -2,21 +2,17 @@
 
 [![shellcheck](https://github.com/green-wanderer/backup-kit-for-proton-drive/actions/workflows/shellcheck.yml/badge.svg)](https://github.com/green-wanderer/backup-kit-for-proton-drive/actions/workflows/shellcheck.yml)
 
-Automatic, encrypted backups of a Linux folder to Proton Drive, using the
-[Proton Drive CLI](https://proton.me/download/drive/cli/index.html). It backs up
-on a schedule (daily unless you change it), keeps a set of older copies, warns you
-when something is wrong, and tests that the backups actually restore.
+Automatic, encrypted backups of a Linux folder to Proton Drive. It backs up every day,
+keeps older copies, warns you when something is wrong, and lets you test that the backups restore.
 
-It's for Linux users with a Proton Drive account who want backups they can set up
-once and forget, and who are OK typing a few commands. Every backup is a full copy,
-so look elsewhere if you want small incremental backups or use Mac or Windows.
+For Linux users with a Proton Drive account who are OK typing a few commands.
+**Every backup is a full copy**, not just what changed, so it needs several times the folder's size on Drive.
 
-**Unofficial.** A personal project, not made, endorsed or supported by Proton AG.
-"Proton" and "Proton Drive" are Proton AG's trademarks.
+**Unofficial.** Not made, endorsed or supported by Proton AG, who own the names
+"Proton" and "Proton Drive".
 
-**Written by AI.** An LLM coding agent wrote this code at my direction. I reviewed it,
-but I did not write it by hand. I run it every day on Kubuntu 26.04. Read it before
-you trust it with your data.
+**Written by AI.** An LLM coding agent wrote this code at my direction. I reviewed it and
+run it every day on Kubuntu 26.04. Read it before you trust it with your data.
 
 ## Install
 
@@ -24,22 +20,30 @@ you trust it with your data.
    (*Source code (zip)*) and unzip it.
 2. Download the [Proton Drive CLI](https://proton.me/download/drive/cli/index.html)
    for Linux (`linux-x64` on most computers) and save it anywhere in your home folder.
-3. In a terminal, inside the unzipped folder, run:
+3. Open a terminal in the unzipped folder, the one that holds `install.sh` (in most file managers:
+   right-click inside it, *Open Terminal Here*), and run:
 
 ```sh
 bash install.sh
+```
+
+4. Do what it says until it ends with `Next:`. Then run this, in a new terminal if it asks for one:
+
+```sh
 bpd-init
 ```
 
-If `install.sh` lists something missing, it gives you the command to install it. Run it
-again until it says `Next: bpd-init`. Then `bpd-init` asks a few questions, makes your
-first backup, tests a restore and turns on the daily timer.
-
-After that you don't need to do anything. You'll get a warning only when a backup
-needs attention, and the warning says which command to run.
+`bpd-init` asks a few questions, makes your first backup, tests a restore and turns on the
+daily timer. If it is interrupted, run it again and it carries on.
 
 **Keep a copy of your encryption key off this computer**, on a USB stick or in a password
-manager. Without it, an encrypted backup cannot be opened by anyone, including you.
+manager. Without it, nobody can open an encrypted backup, including you.
+
+## What you still need to do
+
+- **Test a restore every 30 days:** run `bpd-drill SET`. You'll be reminded.
+- **Empty the Drive trash now and then.** Old backups go there and still use your storage.
+  `proton-drive filesystem empty-trash` empties it for your whole account.
 
 ## Everyday commands
 
@@ -66,36 +70,42 @@ bpd-restore home --only Documents/taxes       # one folder or file
 bpd-restore home 2026-10-01 --into ~/old      # the backup from that day
 ```
 
-**If this computer is lost, broken or wiped**, restore from any Linux computer:
-install the CLI and the kit (`bash install.sh`), run `bpd-session` to log in, then:
+### If this computer is lost, broken or wiped
 
-```sh
-bpd-restore home --key /path/to/home.key --into ~/restored
-```
+On any Linux computer:
 
-This uses the copy of your key that you kept off the computer.
+1. Install the CLI and the kit, as above, but do not run `bpd-init` yet.
+2. Run `bpd-session` to log in.
+3. Restore with the copy of your key. If you forgot the backup's name, `bpd-restore` on its own lists them.
+
+   ```sh
+   bpd-restore home --key /path/to/home.key --into ~/restored
+   ```
+
+4. Copy your folders from there to where they belong.
+5. Run `bpd-init` to start backing up again. Give the same name, say yes to "a reinstall",
+   and give it the same key.
 
 ## Good to know
 
-- **Old backups still use your storage** until you empty the Drive trash. The kit never
-  empties it, because that affects your whole account: `proton-drive filesystem empty-trash`
-- **If your Proton login expires,** backups carry on locally and you'll be warned. Run
-  `bpd-session` to log in again, and the next backup run uploads the newest one.
+- **To change what is left out** of a backup, edit the `exclude =` lines in
+  `~/.config/bpd-backup/sets/SET.conf`. `bpd-doctor` lists them.
+- **If a box asks for your "wallet" or "keyring" password** after a restart, type it. Your
+  Proton login is saved there, and backups cannot upload without it.
+- **If your Proton login expires,** run `bpd-session`. Until then, backups are kept on this
+  computer only.
 
 ## More
 
-The [manual](docs/manual.md) covers everything else, including:
+The [manual](docs/manual.md) has every setting, and how to:
 
-- every setting, and how to change the schedule or how many backups are kept
-- backing up a phone, a server or a database ([examples](examples/sets))
-- a second copy on another disk
-- a right-click menu for Dolphin on KDE
+- change the schedule or how many backups are kept
+- back up a phone, a server or a database ([examples](examples/sets))
+- keep a second copy on another disk
+- add a right-click menu to Dolphin on KDE
+- upgrade or remove the kit
 
-**Support:** shared as-is. I fix what affects me. Issues are welcome, but replies may be
-slow or never come. Problems with the CLI itself go to Proton.
+**Support:** I fix what affects me. Issues are welcome, but replies may be slow or never
+come. Problems with the CLI itself go to Proton.
 
-Changes: [CHANGELOG.md](CHANGELOG.md).
-
-## License
-
-Public domain ([The Unlicense](https://unlicense.org/)).
+Changes: [CHANGELOG.md](CHANGELOG.md). License: public domain ([The Unlicense](https://unlicense.org/)).

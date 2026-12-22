@@ -109,7 +109,7 @@ make_folder() { # PARENT -> NEW; 1 on failure or cancel
     name=$(ui_input "New folder in $1:" "") || return 1
     name=${name#"${name%%[![:space:]]*}"}; name=${name%"${name##*[![:space:]]}"}
     [[ -n $name && $name != */* ]] || { ui_error "A folder name cannot be empty or contain /."; return 1; }
-    timeout "$CALL_TIMEOUT" proton-drive filesystem create-folder "$1" "$name" </dev/null >/dev/null 2>&1
+    limit "$CALL_TIMEOUT" proton-drive filesystem create-folder "$1" "$name" </dev/null >/dev/null 2>&1
     drive_ls "$1" | cut -f1,3 | grep -qxF "folder"$'\t'"$name" ||
         { ui_error "Could not create $1/$name."; return 1; }
     NEW="$1/$name"
@@ -120,13 +120,15 @@ make_folder() { # PARENT -> NEW; 1 on failure or cancel
 # --- send --------------------------------------------------------------------
 
 send() {
-    local listing f n remote ok=0 rc=0
-    local -a problems=()
+    local listing before f n remote ok=0 rc=0
+    local -a problems=() kept=()
+    before=$(drive_ls "$DEST")
     say "Sending ${#FILES[@]} item(s) to $DEST"
-    timeout "$SEND_TIMEOUT" proton-drive filesystem upload -f "$SEND_CONFLICT" -d merge "${FILES[@]}" "$DEST" \
+    limit "$SEND_TIMEOUT" proton-drive filesystem upload -f "$SEND_CONFLICT" -d merge "${FILES[@]}" "$DEST" \
         </dev/null >/dev/null 2>&1 || rc=$?
     listing=$(drive_ls "$DEST")
-    entry() { T=$1 N=$2 awk -F'\t' '$1 == ENVIRON["T"] && $3 == ENVIRON["N"] { print $2; f = 1 } END { exit !f }' <<<"$listing"; }
+    # entry TYPE NAME [LISTING] -> its size; 1 if it is not there
+    entry() { T=$1 N=$2 awk -F'\t' '$1 == ENVIRON["T"] && $3 == ENVIRON["N"] { print $2; f = 1 } END { exit !f }' <<<"${3-$listing}"; }
     for f in "${FILES[@]}"; do
         n=${f%/}; n=${n##*/}
         if [[ -d $f ]]; then
@@ -139,13 +141,28 @@ send() {
             ok=$((ok + 1))
         fi
     done
+    # With skip, what Drive already had stays as it was. Matching names and sizes
+    # cannot show that, so say it rather than call an edited file sent.
+    if [[ $SEND_CONFLICT == skip ]]; then
+        for f in "${FILES[@]}"; do
+            n=${f%/}; n=${n##*/}
+            if [[ -d $f ]]; then
+                entry folder "$n" "$before" >/dev/null &&
+                    kept+=("$n: this folder was already on Drive. New files were added; files it already had were not replaced")
+            elif entry file "$n" "$before" >/dev/null; then
+                kept+=("$n: already on Drive, not replaced")
+            fi
+        done
+    fi
+    (( ${#kept[@]} )) && printf '  %s\n' "${kept[@]}"
     if (( ${#problems[@]} )); then
         printf '  %s\n' "${problems[@]}"
         notify critical "Sent $ok of ${#FILES[@]} to Proton Drive" "$(printf '%s\n' "${problems[@]}")"
         exit 1
     fi
-    say "  all $ok confirmed on Drive (upload rc=$rc)"
-    notify normal "Sent to Proton Drive" "$ok item(s) to ${DEST#"$DRIVE_ROOT"}/"
+    say "  all $ok are on Drive (upload rc=$rc)"
+    (( ${#kept[@]} )) && say "  To replace files already on Drive, set send_conflict = replace in settings.conf."
+    notify normal "Sent to Proton Drive" "$ok item(s) to ${DEST#"$DRIVE_ROOT"}/$( (( ${#kept[@]} )) && printf '\n%s' "${kept[@]}")"
     exit 0
 }
 
@@ -180,7 +197,7 @@ get() {
 
 download() { # DRIVE_PATH LOCAL_DIR - never overwrites; a clash gets a new name
     say "Downloading $1 to $2"
-    if timeout "$SEND_TIMEOUT" proton-drive filesystem download -f rename -d rename "$1" "$2" \
+    if limit "$SEND_TIMEOUT" proton-drive filesystem download -f rename -d rename "$1" "$2" \
         </dev/null >/dev/null 2>&1 && [[ -e $2/${1##*/} ]]; then
         notify normal "Downloaded from Proton Drive" "${1##*/} to $2"
         exit 0

@@ -27,7 +27,7 @@ fi
 
 DRY=0
 [[ $1 == --dry-run ]] && { DRY=1; shift; }
-sets=("$@")
+sets=("$@") NAMED=$#
 (( ${#sets[@]} )) || mapfile -t sets < <(list_sets)
 
 record() { # SET OK|FAIL MESSAGE
@@ -35,15 +35,27 @@ record() { # SET OK|FAIL MESSAGE
     printf 'result=%s\ntime=%s\nmessage=%s\n' "$2" "$(date +%s)" "$3" >"$STATE_DIR/$1.mirror"
 }
 
+# Without flock, a copy in progress cannot be told from one that was cut off.
+command -v flock >/dev/null || die "flock is missing (package util-linux)"
+mkdir -p "$STATE_DIR" || die "cannot create $STATE_DIR"
+
 failed=0
 for s in "${sets[@]}"; do
     load_set "$s" || { warn "$LOAD_ERR"; failed=1; continue; }
-    [[ -n $SET_MIRROR ]] || continue
+    if [[ -z $SET_MIRROR ]]; then
+        (( NAMED )) && { warn "$s has no mirror = line, so nothing was copied"; failed=1; }
+        continue
+    fi
     if ! mirror_root "$SET_MIRROR" >/dev/null; then
-        say "$s: skipped, no .bpd-mirror marker at or above $SET_MIRROR (drive not mounted?)"
+        say "$s: skipped, no .bpd-mirror marker at or above $SET_MIRROR. Is the disk mounted? A new one needs, once: bpd-mirror --init DIR"
         continue
     fi
     (( DRY )) || mkdir -p "$SET_MIRROR" || { record "$s" FAIL "cannot create $SET_MIRROR"; failed=1; continue; }
+    if (( ! DRY )); then
+        exec 9>"$STATE_DIR/$s.mirror-lock"    # one copy of a set at a time
+        flock -n 9 || { say "$s: skipped, another bpd-mirror is copying it"; continue; }
+        clear_partials "$SET_MIRROR" "$s"
+    fi
 
     copied=0 bad="" why=""
     while IFS= read -r name; do
@@ -74,7 +86,8 @@ for s in "${sets[@]}"; do
     fi
     (( DRY )) && { "$HERE/bpd-prune" --dry-run --mirror "$s"; continue; }
     if "$HERE/bpd-prune" --mirror "$s" >/dev/null; then
-        say "$s: copied $copied, mirror pruned"
+        if read_shrunk "$s"; then say "$s: copied $copied; nothing old removed, as the last backup is much smaller than before"
+        else say "$s: copied $copied, mirror pruned"; fi
         record "$s" OK "copied $copied"
     else
         say "$s: copied $copied, but pruning the mirror failed (see bpd-prune --dry-run --mirror $s)"

@@ -14,4 +14,5 @@ Type=oneshot
 ExecStart=%h/.local/bin/bpd-backup %i
 Nice=10
 IOSchedulingClass=idle
-TimeoutStartSec=4h
+# Longer than before_timeout and push_timeout together, plus the archiving.
+TimeoutStartSec=36h

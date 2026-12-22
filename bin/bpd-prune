@@ -8,6 +8,7 @@
 # Y years. On Drive, everything else goes to the Drive trash; nothing there is
 # deleted outright.
 #
+# Removes nothing while the last backup is held as much smaller than before (bpd-backup -h).
 # Refuses a policy that keeps nothing, or a run that would trash more than --max
 # files (default: prune_max). --dry-run shows every decision. --mirror applies the
 # same tiers to the set's mirror folder, or keeps only the newest keep_mirror there
@@ -49,7 +50,7 @@ else
     command -v jq >/dev/null || die "jq is not installed"
     WHERE=$SET_DRIVE
     list() { drive_ls "$WHERE"; }
-    retire() { timeout "$CALL_TIMEOUT" proton-drive filesystem trash "$WHERE/$1" </dev/null >/dev/null 2>&1; }
+    retire() { limit "$CALL_TIMEOUT" proton-drive filesystem trash "$WHERE/$1" </dev/null >/dev/null 2>&1; }
 fi
 
 NEWEST=${NEWEST:-0}
@@ -112,9 +113,17 @@ if (( DRY )); then
     say "dry run: nothing changed"; exit 0
 fi
 if (( ${#trash[@]} > MAX )); then
-    warn "would trash ${#trash[@]} files, over the cap of $MAX. Nothing touched. Check with --dry-run."
-    notify critical "bpd-prune stopped: $SET_NAME" "Would trash ${#trash[@]} archives (cap $MAX). Nothing was touched."
+    warn "would trash ${#trash[@]} files, over the cap of $MAX. Nothing touched.
+  See which:           bpd-prune$( ((MIRROR)) && echo ' --mirror') --dry-run $SET_NAME
+  If that is right:    bpd-prune$( ((MIRROR)) && echo ' --mirror') --max ${#trash[@]} $SET_NAME"
+    notify critical "bpd-prune stopped: $SET_NAME" "Would trash ${#trash[@]} archives (cap $MAX). Nothing was touched. See which: bpd-prune$( ((MIRROR)) && echo ' --mirror') --dry-run $SET_NAME"
     exit 1
+fi
+
+if read_shrunk "$SET_NAME"; then
+    say "Nothing removed: the last backup is much smaller than before ($(human "$SH_size"), was $(human "$SH_was"))."
+    say "If that is right, run: bpd-backup --accept $SET_NAME"
+    exit 0
 fi
 
 # The mirror's .trash is an undo for the last prune, not an archive: it only ever
@@ -142,6 +151,6 @@ fi
 if (( MIRROR )); then
     say "moved ${#trash[@]} to $WHERE/.trash"
 else
-    say "trashed ${#trash[@]}. They still use quota until you empty the Drive trash."
+    say "trashed ${#trash[@]} old backup(s) on Drive; they use your storage until you empty the Drive trash."
 fi
 exit 0

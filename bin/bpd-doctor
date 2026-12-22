@@ -79,7 +79,7 @@ if ! command -v proton-drive >/dev/null; then
     say "  (needs the CLI, above)"
 elif drive_ready; then
     ok "logged in"
-    used=$(timeout "$LIST_TIMEOUT" proton-drive filesystem size -j "$DRIVE_ROOT" </dev/null 2>/dev/null | jq -r '.size // empty' 2>/dev/null)
+    used=$(limit "$LIST_TIMEOUT" proton-drive filesystem size -j "$DRIVE_ROOT" </dev/null 2>/dev/null | jq -r '.size // empty' 2>/dev/null)
     [[ $used =~ ^[0-9]+$ ]] && note "your files use $(numfmt --to=iec "$used"), trash included"
 else
     fix "not logged in (or offline). Run: bpd-session"
@@ -106,13 +106,23 @@ for s in "${sets[@]}"; do
         fi
     fi
     [[ -z $SET_RECIPIENTS && $SET_PUSH == yes && $SET_MODE == tar ]] && note "$s: not encrypted with your own key (Proton's encryption still applies)"
+    if (( ${#SET_EXCLUDE[@]} )); then
+        printf -v left ', %s' "${SET_EXCLUDE[@]}"
+        note "$s leaves out: ${left#, }"
+    fi
     if (( SET_STALE_DAYS > 0 )) && command -v systemctl >/dev/null; then
         systemctl --user is-enabled "bpd-backup@$s.timer" >/dev/null 2>&1 ||
             systemctl --user is-enabled "bpd-backup-$s.timer" >/dev/null 2>&1 ||
             note "$s: not scheduled. Run: systemctl --user enable --now bpd-backup@$s.timer"
     fi
+    why=$(service_problem "$s") && { fix "$why"; problems=1; }
     (( problems )) || ok "$s"
 done
+
+if (( ${#sets[@]} )) && command -v systemctl >/dev/null &&
+   ! systemctl --user is-enabled bpd-check.timer >/dev/null 2>&1; then
+    note "nothing checks the backups daily. Run: systemctl --user enable --now bpd-check.timer"
+fi
 
 # The backups themselves: what bpd-check would warn about.
 if (( ${#sets[@]} )); then

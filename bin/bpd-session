@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# bpd-session - log in to Proton Drive, prove the session works, list paused pushes.
+# bpd-session - log in to Proton Drive, prove the session works, list what is not uploaded yet.
 #
-# Usage: bpd-session            log in, check, then list sets waiting on a push
+# Usage: bpd-session            log in, check, then offer to upload what is waiting
 #        bpd-session --check    check only: silent, exit 0 if Drive answers, 1 if not
 #        bpd-session --status   check and list, without logging in
 #
-# `proton-drive auth login` finishing is not proof the session works, so this
-# lists the drive root afterwards, the same way every bpd-* script checks before it
-# touches Drive. --check is that check on its own, for your own scripts.
+# --check is for your own scripts.
 
 PROG=bpd-session
 [[ $1 == -h || $1 == --help ]] && { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 0; }
@@ -18,6 +16,16 @@ case $1 in
     --check)  drive_ready; exit $? ;;
     --status) ;;
     "")       command -v proton-drive >/dev/null || die "the Proton Drive CLI is not installed: $CLI_URL"
+              say "Log in to Proton in the browser window that opens."
+              say
+              say "Your computer then saves that login in its password store: a locked file for"
+              say "passwords, which KDE calls a wallet and GNOME a keyring. Usually it opens when you"
+              say "log in to the computer, and you see nothing. If a box asks you to make one:"
+              say "  - If it offers a type, choose Classic. The other one (GPG) needs extra setup."
+              say "  - Choose a password for it. You will be asked for it after a restart, and backups"
+              say "    wait until you type it. Left empty, it never asks, but anyone who can read the"
+              say "    files on this computer can then read the passwords saved in it."
+              say
               proton-drive auth login || die "login did not complete"
               # A new session can take a few seconds before Drive answers.
               say "Checking the login..."
@@ -31,15 +39,25 @@ if ! drive_ready; then
 fi
 say "Proton Drive is reachable."
 
-waiting=0
+waiting=0 sets=()
 for s in $(list_sets); do
     read_status "$s"
     case $ST_push in
         PENDING|UNKNOWN)
-            (( waiting++ )) || say $'\nWaiting on a push:'
-            say "  $s: ${ST_archive:-?} ($ST_message)"
-            say "      bpd-backup --push-only $s" ;;
+            (( waiting++ )) || say $'\nNot on Drive yet (only the newest of each is uploaded):'
+            say "  $s: ${ST_archive:-?}"
+            sets+=("$s") ;;
     esac
 done
-(( waiting )) || say "No pushes outstanding."
+if (( waiting )); then
+    say "Older ones made while logged out stay on this computer until newer ones replace them."
+    r=n; [[ -t 0 && $1 == "" ]] && { read -rp "Upload now? [Y/n] " r || r=n; }
+    if [[ ${r:-y} == [yY]* ]]; then
+        for s in "${sets[@]}"; do "$HERE/bpd-backup" --push-only "$s"; done
+    else
+        say "The next backup uploads them, or now: $(printf 'bpd-backup --push-only %s; ' "${sets[@]}")"
+    fi
+else
+    say "Every backup is on Drive."
+fi
 exit 0

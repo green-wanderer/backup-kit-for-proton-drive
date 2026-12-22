@@ -152,7 +152,14 @@ fi
 
 # 2. fetch it
 mkdir -p "$WORK" || abort "cannot create $WORK"
-SCRATCH=$(mktemp -d "$WORK/$SET.XXXXXX") || abort "cannot create a scratch folder"
+mkdir -p "$STATE_DIR" || abort "cannot create $STATE_DIR"
+command -v flock >/dev/null || abort "flock is missing (package util-linux)"
+exec 9>"$STATE_DIR/$SET.drill-lock"
+flock -n 9 || abort "another bpd-drill of $SET is running"
+# What a killed drill left. Only unkept ones are named .partial-, so --keep's are safe.
+find "$WORK" -mindepth 1 -maxdepth 1 -type d -name ".partial-$SET.??????" -exec rm -rf -- {} +
+name=.partial-$SET; (( KEEP )) && name=$SET
+SCRATCH=$(mktemp -d "$WORK/$name.XXXXXX") || abort "cannot create a scratch folder"
 (( KEEP )) || trap 'rm -rf -- "${SCRATCH:?}"' EXIT
 
 if [[ $FROM == drive ]]; then
@@ -165,8 +172,7 @@ if [[ $FROM == drive ]]; then
         fi
     fi
     say "  downloading..."
-    timeout "$DRILL_TIMEOUT" proton-drive filesystem download "$SET_DRIVE/$NAME" "$SCRATCH" </dev/null >/dev/null 2>&1 ||
-        fail "download of $NAME failed"
+    download "$SET_DRIVE/$NAME" "$SCRATCH" || fail "$WHY"
     FILE="$SCRATCH/$NAME"
     [[ -f $FILE ]] || fail "download said it worked but $NAME is not there"
     [[ $SIZE =~ ^[0-9]+$ && $(stat -c %s "$FILE") != "$SIZE" ]] &&
@@ -220,7 +226,7 @@ fi
 
 # 3. read every byte. A truncated upload or a wrong key fails here.
 say "  reading the whole archive..."
-stream 2>"$SCRATCH/err" | tar --quoting-style=literal -tvf - >"$SCRATCH/index" 2>>"$SCRATCH/err" ||
+stream 2>"$SCRATCH/err" | tar --quoting-style=literal --numeric-owner -tvf - >"$SCRATCH/index" 2>>"$SCRATCH/err" ||
     { rc=${PIPESTATUS[-1]}; cat "$SCRATCH/err"; fail "could not read $NAME end to end ($(why tar "$rc"))"; }
 count=$(wc -l <"$SCRATCH/index")
 (( count > 0 )) || fail "$NAME is an empty archive"
@@ -237,9 +243,13 @@ done
 (( ${#SET_REQUIRE[@]} + ${#SET_FORBID[@]} )) &&
     say "  ${#SET_REQUIRE[@]} required paths present, ${#SET_FORBID[@]} forbidden patterns absent"
 
-# 4. get files back out. GNU tar -tv lines: perms owner size date time name.
-awk '$1 ~ /^-/ && $3 > 0 { n = $0; sub(/^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +/, "", n); print $3 "\t" n }' \
-    "$SCRATCH/index" | shuf -n "$DRILL_SAMPLE" >"$SCRATCH/sample"
+# 4. get files back out. GNU tar -tv lines: perms owner size date time name. A name with
+# a line break spans two lines; its file is not sampled, as half a name finds nothing.
+awk 'function out() { if (line != "") print line; line = "" }
+    !/^[-a-zA-Z][-r][-w][-xsS]/ { line = ""; next }
+    { out() }
+    /^-/ && $3 > 0 { n = $0; sub(/^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +/, "", n); line = $3 "\t" n }
+    END { out() }' "$SCRATCH/index" | shuf -n "$DRILL_SAMPLE" >"$SCRATCH/sample"
 if [[ -s $SCRATCH/sample ]]; then
     mkdir -p "$SCRATCH/out"
     cut -f2 "$SCRATCH/sample" >"$SCRATCH/names"
@@ -262,7 +272,7 @@ if [[ -n $SET_CHECK ]]; then
     : >"$SCRATCH/err"
     stream 2>>"$SCRATCH/err" | tar -xf - -C "$SCRATCH/full" 2>>"$SCRATCH/err" ||
         { rc=${PIPESTATUS[-1]}; cat "$SCRATCH/err"; fail "full extraction of $NAME failed ($(why tar "$rc"))"; }
-    ( cd "$SCRATCH/full" && timeout "$DRILL_TIMEOUT" bash -c "$SET_CHECK" ) >"$SCRATCH/check" 2>&1 </dev/null ||
+    ( cd "$SCRATCH/full" && timeout "$DRILL_TIMEOUT" bash -c "$SET_CHECK" ) >"$SCRATCH/check" 2>&1 </dev/null 9>&- ||
         { tail -5 "$SCRATCH/check"; fail "check = failed: $(tail -1 "$SCRATCH/check")"; }
     say "  check = passed"
 fi

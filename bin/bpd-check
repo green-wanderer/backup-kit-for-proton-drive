@@ -11,7 +11,9 @@
 # Warns when a set's last run failed, its newest archive is not on Drive, it
 # has gone stale_days without a run that archived or found nothing changed,
 # drill_days without a passing bpd-drill, or mirror_stale_days without a good
-# bpd-mirror (for sets with mirror =).
+# bpd-mirror (for sets with mirror =). A backup that is still uploading is not a warning.
+#
+# Exit: 0, warnings or not; 2 when it could not check.
 
 PROG=bpd-check
 [[ $1 == -h || $1 == --help ]] && { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 0; }
@@ -41,7 +43,7 @@ mapfile -t sets < <(list_sets)
 (( ${#sets[@]} )) || { bad "no backup sets yet. Run: bpd-init"; exit 0; }
 
 for s in "${sets[@]}"; do
-    WARNED=0
+    WARNED=0 UPLOADING=0
     load_set "$s" || { bad "$s: config is broken: $LOAD_ERR"; continue; }
     read_status "$s"
     if [[ -z $ST_local ]]; then
@@ -49,10 +51,20 @@ for s in "${sets[@]}"; do
         continue
     fi
     [[ $ST_local == FAIL ]] && bad "$s: last backup FAILED: $ST_message. Run: bpd-backup $s"
-    [[ $ST_local == PARTIAL ]] && bad "$s: last backup was PARTIAL (its source was incomplete). Run: bpd-backup $s"
+    if [[ $ST_local == PARTIAL ]]; then
+        read_partial "$s" "$ST_archive"
+        bad "$s: last backup was PARTIAL: ${PT_why:-its source was incomplete}. Then: bpd-backup $s"
+    fi
+
+    read_shrunk "$s" &&
+        bad "$s: last backup is much smaller than before ($(human "$SH_size"), was $(human "$SH_was")). Are files missing? Old copies are kept until you check. If it is right: bpd-backup --accept $s"
 
     case $ST_push in
-        PENDING) bad "$s: newest archive is not on Proton Drive: $ST_message. Then: bpd-backup --push-only $s" ;;
+        PENDING) if [[ $ST_message == pushing ]] && running "$s"; then
+                     UPLOADING=1; ok "$s: uploading ${ST_archive:-?} now"
+                 else
+                     bad "$s: newest archive is not on Proton Drive: $ST_message. Then: bpd-backup --push-only $s"
+                 fi ;;
         UNKNOWN) bad "$s: could not confirm the newest archive reached Drive. Run: bpd-backup --push-only $s" ;;
     esac
 
@@ -92,6 +104,6 @@ for s in "${sets[@]}"; do
         bad "$s: last restore drill was $since days ago. Run: bpd-drill $s"
     fi
 
-    (( WARNED )) || ok "$s: ${ST_archive:-?}, push ${ST_push:-?}, drilled ${since:-never} days ago"
+    (( WARNED || UPLOADING )) || ok "$s: ${ST_archive:-?}, push ${ST_push:-?}, $( [[ -n $since ]] && echo "drilled $since days ago" || echo "never drilled")"
 done
 exit 0

@@ -1,0 +1,21 @@
+# Runs tests/run on each push and pull request: a throwaway home and a fake Proton Drive.
+name: tests
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install what the kit needs
+        run: sudo apt-get update && sudo apt-get install -y age zstd jq
+      - name: Run the tests
+        run: tests/run

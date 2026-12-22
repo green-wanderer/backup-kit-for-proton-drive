@@ -6,6 +6,7 @@
 # SET is the backup's name (default: home), SOURCE the folder (default: ~ for home).
 # Each step asks first; Enter takes the default shown in [brackets].
 # Writes ~/.config/bpd-backup/sets/SET.conf, which you can edit afterwards.
+# If it was interrupted, run it again with the same name: it carries on from there.
 
 PROG=bpd-init
 [[ $1 == -h || $1 == --help ]] && { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 0; }
@@ -16,15 +17,16 @@ source "$HERE/../lib/common.sh"
 
 ask() { # PROMPT DEFAULT -> answer
     local r
-    read -rp "$1 [$2] " r
+    read -rp "$1 [$2] " r || return 1
     printf '%s\n' "${r:-$2}"
 }
 yes_no() { # PROMPT DEFAULT(y|n) -> 0 for yes
     local r
-    read -rp "$1 [$( [[ $2 == y ]] && echo Y/n || echo y/N )] " r
+    read -rp "$1 [$( [[ $2 == y ]] && echo Y/n || echo y/N )] " r || stopped
     r=${r:-$2}
     [[ $r == [yY]* ]]
 }
+stopped() { printf '\n'; die "stopped. Run bpd-init again to carry on"; }
 step() { printf '\n== %s\n' "$*"; }
 
 # 1. tools
@@ -39,7 +41,7 @@ step "Proton Drive login"
 if drive_ready; then
     say "Logged in."
 else
-    say "You need to log in once. A browser window will open."
+    say "You need to log in once."
     read -rp "Press Enter to log in... " _
     "$HERE/bpd-session" || die "the login did not work. Run bpd-init again to retry"
     say "Logged in."
@@ -47,17 +49,22 @@ fi
 
 # 3. what to back up
 step "What to back up"
-SET=$1 SUGGEST=home
+SET=$1 SUGGEST=home RESUME=0 REINSTALL=0
 while :; do
-    [[ -n $SET ]] || SET=$(ask "Name for this backup (letters, digits, -):" "$SUGGEST")
+    [[ -n $SET ]] || SET=$(ask "Name for this backup (letters, digits, -):" "$SUGGEST") || stopped
     [[ $SET =~ ^[A-Za-z0-9-]+$ ]] || { say "'$SET' is not a valid name (letters, digits, -)"; SET=""; continue; }
     CONF="$CONF_DIR/sets/$SET.conf"
-    [[ -e $CONF ]] && die "$SET already exists: $CONF. Edit it, or pick another name"
+    if [[ -e $CONF ]]; then
+        say "$SET is already set up in $CONF."
+        say "To change it, edit that file. Or carry on with the rest: your key, a backup, the timer."
+        yes_no "Carry on with $SET?" y && { RESUME=1; break; }
+        SUGGEST=$SET-2 SET=""; continue
+    fi
     # Two computers sharing a Drive folder prune each other's archives.
     if drive_ls "$DRIVE_ROOT/backups/$SET" 2>/dev/null | cut -f3 | grep -qE "$(archive_re "$SET")"; then
         say "$DRIVE_ROOT/backups/$SET already has backups, maybe from another computer."
         say "Two computers sharing a folder delete each other's old copies."
-        yes_no "Are they this computer's own (a reinstall)?" n && break
+        yes_no "Are they this computer's own (a reinstall)?" n && { REINSTALL=1; break; }
         SUGGEST="$SET-${HOSTNAME%%.*}"
         say "Pick another name, like $SUGGEST."
         SET=""; continue
@@ -65,69 +72,135 @@ while :; do
     break
 done
 
-def=~; [[ $SET == home ]] || def=""
-SOURCE=${2:-$(ask "Folder to back up:" "${def:-~/Documents}")}
-# shellcheck disable=SC2088  # a literal ~ typed at the prompt, expanded here
-[[ $SOURCE == "~" || $SOURCE == "~/"* ]] && SOURCE="$HOME${SOURCE#\~}"
-SOURCE=$(readlink -f -- "$SOURCE") || die "no such folder"
-[[ -d $SOURCE ]] || die "$SOURCE is not a folder"
-[[ -n $(find "$SOURCE" -mindepth 1 -print -quit) ]] || die "$SOURCE is empty"
+# Everything the config needs, asked and written. Skipped when it is there already.
+new_config() {
+    local def typed all c x m pats mounts bytes hours used du_ex
+    def=~; [[ $SET == home ]] || def=~/Documents
+    typed=$1
+    while :; do
+        [[ -n $typed ]] || typed=$(ask "Folder to back up:" "$def") || stopped
+        SOURCE=$typed typed=""
+        # shellcheck disable=SC2088  # a literal ~ typed at the prompt, expanded here
+        [[ $SOURCE == "~" || $SOURCE == "~/"* ]] && SOURCE="$HOME${SOURCE#\~}"
+        if [[ ! -d $SOURCE ]]; then say "There is no folder $SOURCE."
+        elif [[ -z $(find "$SOURCE/" -mindepth 1 -print -quit 2>/dev/null) ]]; then say "$SOURCE is empty."
+        else SOURCE=$(readlink -f -- "$SOURCE"); break; fi
+    done
 
-# Common clutter, left out of a home folder backup.
-EXCLUDES=()
-if [[ $SOURCE == "$HOME" ]]; then
-    EXCLUDES=(./.cache ./.local/share/Trash ./.local/share/Steam ./.local/share/flatpak
-              ./.local/state/bpd-backup ./snap ./Downloads
-              ./.local/share/proton-drive-cli ./.local/state/proton-drive-cli)
-fi
-
-# 4. encryption
-step "Encryption"
-say "Proton encrypts everything on Drive. A key of your own adds a second lock:"
-say "even someone in your Proton account cannot open the backups. If you lose"
-say "the key, nobody can open them, you included."
-KEYFILE="" PUBFILE=""
-if yes_no "Encrypt with your own key?" y; then
-    KEYFILE="$CONF_DIR/$SET.key" PUBFILE="$CONF_DIR/$SET.pub"
-    mkdir -p "$CONF_DIR"
-    if [[ -e $KEYFILE ]]; then
-        say "Using the existing key $KEYFILE"
-    else
-        ( umask 077; age-keygen -o "$KEYFILE" 2>/dev/null ) || die "age-keygen failed"
+    # Clutter a home folder backup can do without: "what it is|tar patterns". Never drop
+    # anything here without showing it: a file left out in silence is found missing too late.
+    CLUTTER=(
+        "caches|./.cache ./snap/*/*/.cache"
+        "the trash|./.local/share/Trash"
+        "Steam, with any saves Steam Cloud does not hold|./.local/share/Steam ./.steam/debian-installation ./snap/steam/common/.local/share/Steam"
+        "installed Flatpak apps (your data in them is still backed up)|./.local/share/flatpak"
+    )
+    EXCLUDES=()
+    if [[ $SOURCE == "$(readlink -f -- "$HOME")" ]]; then
+        say $'\n'"These can be left out, to save space:"
+        for c in "${CLUTTER[@]}"; do say "  - ${c%%|*}"; say "      ${c#*|}"; done
+        say "Everything else in $HOME is backed up."
+        all=1; yes_no "Leave all of these out?" y || all=0
+        for c in "${CLUTTER[@]}"; do
+            (( all )) || yes_no "Leave out ${c%%|*}?" y || continue
+            read -ra pats <<<"${c#*|}"
+            EXCLUDES+=("${pats[@]}")
+        done
+        # The kit's own state, and the CLI's saved login: useless after a restore.
+        EXCLUDES+=(./.local/state/bpd-backup ./.local/share/proton-drive-cli ./.local/state/proton-drive-cli)
+        say "The kit's own logs and the Proton Drive CLI's own files are always left out."
     fi
-    age-keygen -y "$KEYFILE" >"$PUBFILE" || die "cannot read $KEYFILE"
-fi
 
-# 5. how many copies
-step "How many copies to keep on Drive"
-say "Measuring $SOURCE..."
-du_ex=()
-for x in "${EXCLUDES[@]}"; do du_ex+=("--exclude=$SOURCE/${x#./}"); done
-bytes=$(timeout 300 du -sbx "${du_ex[@]}" "$SOURCE" 2>/dev/null | cut -f1)
-if [[ $bytes =~ ^[0-9]+$ ]]; then
-    say "About $(numfmt --to=iec "$bytes") before compression. Every copy is a full copy."
-    say "  1) standard: up to 18 copies (7 days, 4 weeks, 6 months, 1 year), about $(numfmt --to=iec $((bytes * 18)))"
-    say "  2) light:    up to 6 copies  (3 days, 2 weeks, 1 month),           about $(numfmt --to=iec $((bytes * 6)))"
-else
-    say "  1) standard: up to 18 copies (7 days, 4 weeks, 6 months, 1 year)"
-    say "  2) light:    up to 6 copies  (3 days, 2 weeks, 1 month)"
-fi
-used=$(timeout "$LIST_TIMEOUT" proton-drive filesystem size -j "$DRIVE_ROOT" </dev/null 2>/dev/null | jq -r '.size // empty' 2>/dev/null)
-[[ $used =~ ^[0-9]+$ ]] && say "Your Drive files use $(numfmt --to=iec "$used") now, trash included."
-KEEP="7 4 6 1"
-[[ $(ask "Choose 1 or 2:" 1) == 2 ]] && KEEP="3 2 1 0"
+    # tar follows into other disks and network folders, so ask about each one.
+    mapfile -t mounts < <(findmnt -rno TARGET 2>/dev/null)
+    for m in "${mounts[@]}"; do
+        printf -v m '%b' "$m"    # findmnt writes a space as \x20
+        [[ $m == "${SOURCE%/}"/* ]] || continue
+        say $'\n'"$m is another disk or a network folder, inside $SOURCE."
+        yes_no "Leave it out of the backup?" n && EXCLUDES+=("./${m#"${SOURCE%/}"/}")
+    done
 
-# 6. write the config
-mkdir -p "$CONF_DIR/sets"
-{
-    printf '# Made by bpd-init on %s. Every key is explained in docs/manual.md in the kit.\n\n' "$(date +%F)"
-    printf 'source = %s\n' "$SOURCE"
-    for x in "${EXCLUDES[@]}"; do printf 'exclude = %s\n' "$x"; done
-    printf 'drive  = %s/backups/%s\n' "$DRIVE_ROOT" "$SET"
-    [[ -n $KEYFILE ]] && printf 'recipients = %s\nidentity   = %s\n' "$PUBFILE" "$KEYFILE"
-    printf 'keep   = %s\n' "$KEEP"
-} >"$CONF"
-step "Saved $CONF"
+    # 4. encryption
+    step "Encryption"
+    say "Proton encrypts everything on Drive. A key of your own adds a second lock:"
+    say "even someone in your Proton account cannot open the backups. If you lose"
+    say "the key, nobody can open them, you included."
+    KEYFILE="" PUBFILE="" DRILL=""
+    if yes_no "Encrypt with your own key?" y; then
+        KEYFILE="$CONF_DIR/$SET.key" PUBFILE="$CONF_DIR/$SET.pub"
+        mkdir -p "$CONF_DIR"
+        # The backups already on Drive open only with the key they were made with.
+        while (( REINSTALL )) && [[ ! -e $KEYFILE ]]; do
+            say "Your older backups open only with the key you saved when you made them."
+            c=$(ask "Where is that key file? Or press Enter to make a new key:" "new key") || stopped
+            [[ $c == "new key" ]] && { DRILL=newest; break; }
+            # shellcheck disable=SC2088  # a literal ~ typed at the prompt, expanded here
+            [[ $c == "~/"* ]] && c="$HOME${c#\~}"
+            if age-keygen -y "$c" >/dev/null 2>&1; then
+                ( umask 077; cp -- "$c" "$KEYFILE" ) || die "cannot copy the key to $KEYFILE"
+            else
+                say "$c is not there, or is not a private key (that has a line starting AGE-SECRET-KEY-)."
+            fi
+        done
+        if [[ -e $KEYFILE ]]; then
+            say "Using the existing key $KEYFILE"
+        else
+            ( umask 077; age-keygen -o "$KEYFILE" 2>/dev/null ) || die "age-keygen failed"
+        fi
+        age-keygen -y "$KEYFILE" >"$PUBFILE" || die "cannot read $KEYFILE"
+    elif (( REINSTALL )); then
+        DRILL=newest
+    fi
+
+    # 5. how many copies
+    step "How many copies to keep on Drive"
+    say "Measuring $SOURCE..."
+    du_ex=()
+    for x in "${EXCLUDES[@]}"; do du_ex+=("--exclude=$SOURCE/${x#./}"); done
+    while IFS=$'\t' read -r _ x; do du_ex+=("--exclude=${SOURCE%/}/$x"); done < <(archive_globs "$SOURCE" "$SET")
+    bytes=$(timeout 300 du -sb "${du_ex[@]}" "$SOURCE" 2>/dev/null | cut -f1)
+    if [[ $bytes =~ ^[0-9]+$ ]]; then
+        say "About $(numfmt --to=iec "$bytes") before compression. Every copy is a full copy."
+        say "  1) standard: up to 18 copies (7 days, 4 weeks, 6 months, 1 year), about $(numfmt --to=iec $((bytes * 18)))"
+        say "  2) light:    up to 6 copies  (3 days, 2 weeks, 1 month),           about $(numfmt --to=iec $((bytes * 6)))"
+        hours=$(( bytes / 1250000 / 3600 ))    # 10 Mbit/s, a modest home upload
+        if (( bytes / 1250000 > $(seconds "$PUSH_TIMEOUT") )); then
+            say $'\n'"This may be too big to upload in time. At 10 Mbit/s it takes about $hours hours,"
+            say "and an upload that is not done after $PUSH_TIMEOUT is stopped. If your connection is not"
+            say "much faster, back up less in one set, or raise push_timeout in $CONF_DIR/settings.conf"
+            say "(bpd-doctor then says what else to change)."$'\n'
+        fi
+    else
+        say "  1) standard: up to 18 copies (7 days, 4 weeks, 6 months, 1 year)"
+        say "  2) light:    up to 6 copies  (3 days, 2 weeks, 1 month)"
+    fi
+    used=$(limit "$LIST_TIMEOUT" proton-drive filesystem size -j "$DRIVE_ROOT" </dev/null 2>/dev/null | jq -r '.size // empty' 2>/dev/null)
+    [[ $used =~ ^[0-9]+$ ]] && say "Your Drive files use $(numfmt --to=iec "$used") now, trash included."
+    say "Older copies go to the Drive trash, and use your storage until you empty it."
+    KEEP="7 4 6 1"
+    c=$(ask "Choose 1 or 2:" 1) || stopped
+    [[ $c == 2 ]] && KEEP="3 2 1 0"
+
+    # 6. write the config
+    mkdir -p "$CONF_DIR/sets"
+    {
+        printf '# Made by bpd-init on %s. Every key is explained in\n# %s/docs/manual.md\n\n' "$(date +%F)" "$(readlink -f "$HERE/..")"
+        printf 'source = %s\n' "$SOURCE"
+        (( ${#EXCLUDES[@]} )) && printf '# Left out of the backup. Delete a line to back it up too.\n'
+        for x in "${EXCLUDES[@]}"; do printf 'exclude = %s\n' "$x"; done
+        printf 'drive  = %s/backups/%s\n' "$DRIVE_ROOT" "$SET"
+        [[ -n $KEYFILE ]] && printf 'recipients = %s\nidentity   = %s\n' "$PUBFILE" "$KEYFILE"
+        printf 'keep   = %s\n' "$KEEP"
+        [[ -n $DRILL ]] && printf '# The oldest backups on Drive may need a key that this computer does not have.\ndrill_pick = %s\n' "$DRILL"
+    } >"$CONF"
+    step "Saved $CONF"
+}
+(( RESUME )) || new_config "$2"
+load_set "$SET" || die "$LOAD_ERR"
+KEYFILE=$SET_IDENTITY
+[[ $SET_PUSH == yes ]] && say "Backups go to $SET_DRIVE on Drive."
+say "The newest $SET_KEEP_LOCAL are also kept on this computer, in $SET_LOCAL."
+say "They take up space here too. To change that, edit keep_local or local in that file."
 
 # 7. the key, off this machine
 if [[ -n $KEYFILE ]]; then
@@ -145,6 +218,10 @@ fi
 # 8. first backup and test restore
 step "First backup"
 if yes_no "Back up now and test a restore? (can take a while)" y; then
+    if running "$SET"; then
+        say "A backup of $SET is already running. Waiting for it to finish..."
+        while running "$SET"; do sleep 5; done
+    fi
     "$HERE/bpd-backup" "$SET" || die "the backup failed; see above, then: bpd-backup $SET"
     if ! "$HERE/bpd-drill" --yes "$SET"; then
         say $'\n'"The backup was made, but the test restore FAILED (the reason is above),"
@@ -156,15 +233,17 @@ fi
 
 # 9. every day
 step "Daily backups"
-UNITS="$HOME/.config/systemd/user"
 if command -v systemctl >/dev/null && yes_no "Back up automatically every day?" y; then
     mkdir -p "$UNITS"
     for u in bpd-backup@.service bpd-backup@.timer bpd-check.service bpd-check.timer; do
         [[ -e $UNITS/$u ]] || cp "$HERE/../examples/systemd/$u" "$UNITS/"
     done
+    update_service "$HERE/../examples/systemd/bpd-backup@.service"
     systemctl --user daemon-reload
     if systemctl --user enable --now "bpd-backup@$SET.timer" bpd-check.timer >/dev/null 2>&1; then
-        say "On. A desktop notification tells you if a backup needs attention."
+        say "On. It runs once a day while you are logged in; a missed run happens at the next login."
+        say "A desktop notification tells you if a backup needs attention. That includes a"
+        say "test restore every $SET_DRILL_DAYS days, which you run yourself: bpd-drill $SET"
     else
         say "Could not turn on the timer. Try: systemctl --user enable --now bpd-backup@$SET.timer"
     fi
@@ -175,7 +254,7 @@ rc=""
 case ${SHELL##*/} in zsh) rc=~/.zshrc ;; bash) rc=~/.bashrc ;; esac
 if [[ -n $rc ]] && ! grep -qs 'bpd-check' "$rc" &&
    yes_no "Show backup warnings when you open a terminal?" y; then
-    printf '\n# bpd-kit: backup warnings, silent when all is well\ncommand -v bpd-check >/dev/null && bpd-check\n' >>"$rc"
+    printf '\n# bpd-kit: backup warnings, silent when all is well\n%s\n' "$(<"$HERE/../lib/startup-line")" >>"$rc"
     say "Added to $rc"
 fi
 

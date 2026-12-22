@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# run - test the kit in a throwaway home folder, against a fake Proton Drive.
+#
+# Usage: tests/run [NAME...]    every tests/test-*.sh, or just the named ones
+#
+# Each test gets its own empty HOME under a temporary folder, a cleared
+# environment, and stand-ins for proton-drive, systemctl and notify-send. Your
+# own backups, timers and Drive account are never touched.
+#
+# Exit: 0 all passed, 1 something failed.
+
+[[ $1 == -h || $1 == --help ]] && { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 0; }
+export TESTS ROOT
+TESTS=$(dirname "$(readlink -f "$0")")
+for t in script tar zstd jq age flock; do
+    command -v "$t" >/dev/null || { echo "tests need $t" >&2; exit 1; }
+done
+
+(( $# )) || { set -- "$TESTS"/test-*.sh; set -- "${@##*/test-}"; set -- "${@%.sh}"; }
+for name in "$@"; do
+    [[ -f $TESTS/test-$name.sh ]] || { echo "no test called $name" >&2; exit 1; }
+done
+ALL=$(mktemp -d "${TMPDIR:-/tmp}/bpd-test.XXXXXX") || exit 1
+trap 'rm -rf -- "${ALL:?}"' EXIT
+# All at once: each has its own home, so they cannot meet.
+pids=()
+for name in "$@"; do
+    ROOT="$ALL/$name"; mkdir "$ROOT"
+    bash "$TESTS/test-$name.sh" >"$ALL/$name.out" 2>&1 &
+    pids+=($!)
+done
+failed=0 i=0
+for name in "$@"; do
+    wait "${pids[i++]}" || failed=1
+    echo "== $name"; cat "$ALL/$name.out"
+done
+(( failed )) && { echo "FAILED"; exit 1; }
+echo "All passed."

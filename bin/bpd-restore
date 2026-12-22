@@ -8,7 +8,7 @@
 #
 #   --into DIR     where to put it; must be new or empty (default ./SET-restore-DATE)
 #   --only PATH    just this file or folder, as it was under the source
-#                  (e.g. Documents/taxes); repeatable
+#                  (e.g. Documents/taxes, or the full path it had); repeatable
 #   --local, --mirror   restore from that copy instead of Proton Drive
 #   --key FILE     the private key, when the set's config does not name it
 #   --drive DIR    the Drive folder, when there is no config for SET
@@ -32,7 +32,11 @@ while (( $# )); do
         --mirror) FROM=mirror ;;
         --into)   [[ -n $2 ]] || die "--into needs a folder"; INTO=$2; shift ;;
         --only)   [[ -n $2 ]] || die "--only needs a path"; ONLY+=("$2"); shift ;;
-        --key)    [[ -r $2 ]] || die "cannot read the key file '$2'"; KEY=$(readlink -f -- "$2"); shift ;;
+        --key)    [[ -r $2 ]] || die "cannot read the key file '$2'"; KEY=$(readlink -f -- "$2")
+                  # Said now, not after a download that may take hours.
+                  grep -q '^age1' "$KEY" && ! grep -q 'AGE-SECRET-KEY-' "$KEY" &&
+                      die "$2 is the public key, which only encrypts. Give the private one; it has a line starting AGE-SECRET-KEY-"
+                  shift ;;
         --drive)  [[ $2 == /* ]] || die "--drive needs a Drive path like $DRIVE_ROOT/backups/SET"; DRIVE=${2%/}; shift ;;
         -*)       die "unknown option $1 (try -h)" ;;
         *)        if [[ -z $SET ]]; then SET=$1
@@ -41,7 +45,17 @@ while (( $# )); do
     esac
     shift
 done
-[[ -n $SET ]] || die "which set? usage: bpd-restore SET [ARCHIVE] (sets: $(list_sets | tr '\n' ' '))"
+# On a new computer the names of the backups are only on Drive.
+on_drive() {
+    local names
+    names=$(drive_ls "$DRIVE_ROOT/backups" | awk -F'\t' '$1 == "folder" { printf "%s ", $3 }')
+    [[ -n $names ]] && say "Folders in $DRIVE_ROOT/backups on Drive: $names"
+}
+if [[ -z $SET ]]; then
+    names=$(list_sets | tr '\n' ' ')
+    [[ -n $names ]] || on_drive >&2
+    die "which set? usage: bpd-restore SET [ARCHIVE]${names:+ (sets: $names)}"
+fi
 
 if [[ -e $CONF_DIR/sets/$SET.conf ]]; then
     load_set "$SET" || die "$LOAD_ERR"
@@ -50,7 +64,7 @@ else
     [[ -z $FROM ]] || die "no config for $SET, so there is no local or mirror copy to use"
     say "No config for $SET here; looking on Drive."
     # shellcheck disable=SC2034  # SET_NAME is read by the common.sh helpers
-    SET_NAME=$SET SET_PUSH=yes SET_DRIVE="$DRIVE_ROOT/backups/$SET" SET_IDENTITY="" SET_MIRROR=""
+    SET_NAME=$SET SET_PUSH=yes SET_DRIVE="$DRIVE_ROOT/backups/$SET" SET_IDENTITY="" SET_MIRROR="" SET_LOCAL="" SET_SOURCE=""
 fi
 [[ -n $KEY ]] && SET_IDENTITY=$KEY
 [[ -n $DRIVE ]] && SET_DRIVE=$DRIVE
@@ -65,7 +79,7 @@ RE=$(archive_re "$SET")
 case $FROM in
     drive)
         why=$(drive_problem) && die "$why"
-        listing=$(drive_ls "$SET_DRIVE") || die "could not list $SET_DRIVE (is that the right folder? --drive says otherwise)"
+        listing=$(drive_ls "$SET_DRIVE") || { on_drive >&2; die "could not list $SET_DRIVE (is that the right folder? --drive says otherwise)"; }
         mapfile -t found < <(grep -P '^file\t' <<<"$listing" | cut -f2,3 | sort -t$'\t' -k2 |
             while IFS=$'\t' read -r sz n; do [[ $n =~ $RE ]] && printf '%s\t%s\n' "$sz" "$n"; done) ;;
     local|mirror)
@@ -84,7 +98,7 @@ if (( LIST )); then
     for f in "${found[@]}"; do
         printf '%8s  %s\n' "$(numfmt --to=iec "${f%%$'\t'*}" 2>/dev/null)" "${f#*$'\t'}"
     done
-    say "${#found[@]} archives in the $FROM copy, oldest first."
+    say "${#found[@]} backup(s) in the $FROM copy, oldest first."
     exit 0
 fi
 
@@ -135,13 +149,20 @@ free=$(df -Pk "$INTO" | awk 'NR==2 {print $4 * 1024}')
 
 say "Restoring $NAME ($(numfmt --to=iec "$SIZE" 2>/dev/null || echo "$SIZE")) from the $FROM copy"
 say "  into $INTO"
+read_status "$SET"
+{ [[ $ST_local == PARTIAL && $ST_archive == "$NAME" ]] || read_partial "$SET" "$NAME"; } &&
+    say "  Warning: this backup was made from incomplete input, so files may be missing. See --list for older ones."
+
+read_shrunk "$SET" && [[ $SH_archive == "$NAME" ]] &&
+    say "  Warning: this backup is much smaller than the ones before it, so files may be missing. See --list for older ones."
 
 if [[ $FROM == drive ]]; then
     TMPD=$(mktemp -d "$INTO/.bpd-restore.XXXXXX") || die "cannot create a download folder in $INTO"
     trap 'rm -rf -- "${TMPD:?}"' EXIT
+    [[ -n $SET_LOCAL && $(stat -c %s "$SET_LOCAL/$NAME" 2>/dev/null) == "$SIZE" ]] &&
+        say "  (the same backup is on this computer too: add --local to skip the download)"
     say "  downloading..."
-    timeout "$DRILL_TIMEOUT" proton-drive filesystem download "$SET_DRIVE/$NAME" "$TMPD" </dev/null >/dev/null 2>&1 ||
-        die "the download of $NAME failed"
+    download "$SET_DRIVE/$NAME" "$TMPD" || die "$WHY"
     FILE="$TMPD/$NAME"
     [[ -f $FILE ]] || die "the download said it worked, but $NAME is not there"
 else
@@ -166,11 +187,33 @@ peel() { # INDEX
 
 say "  unpacking..."
 if (( IS_TAR )); then
-    # --no-anchored: Documents/taxes matches ./Documents/taxes as well.
-    members=()
-    for p in "${ONLY[@]}"; do p=${p#./}; members+=("${p#/}"); done
-    peel 0 <"$FILE" | tar -xf - -C "$INTO" ${members[@]:+--no-anchored} -- "${members[@]}" ||
-        die "unpacking failed (wrong key, a damaged archive, or --only matched nothing)"
+    # The kit's own archives name everything ./PATH; one made elsewhere may not.
+    # Match the whole path: --no-anchored would also take every deeper namesake.
+    members=() dot=""
+    if (( ${#ONLY[@]} )); then
+        [[ $(peel 0 <"$FILE" 2>/dev/null | tar -tf - 2>/dev/null | head -1) == ./* ]] && dot=./
+        src=${SET_SOURCE:-$HOME}
+        [[ ${SET_MODE:-tar} == file ]] && src=""    # an archive made elsewhere: its own names
+        for p in "${ONLY[@]}"; do p=${p#"$src"/}; p=${p#./}; p=${p#/}; members+=("$dot${p%/}"); done
+    fi
+    if ! peel 0 <"$FILE" | tar -xpf - -C "$INTO" -- "${members[@]}" 2>"$INTO/.bpd-restore.err"; then
+        err=$(cat "$INTO/.bpd-restore.err"); rm -f -- "$INTO/.bpd-restore.err"
+        # Was it only the path? Then the archive reads fine: say where that name is.
+        if (( ${#ONLY[@]} )) && index=$(peel 0 <"$FILE" 2>/dev/null | tar --quoting-style=literal -tf - 2>/dev/null); then
+            for m in "${members[@]}"; do
+                grep -qxF -e "$m" -e "$m/" <<<"$index" && continue
+                warn "this backup has no ${m#./}. --only takes the whole path${src:+, starting from $src}"
+                near=$(N=${m##*/} awk '{ n = $0; sub(/\/$/, "", n); k = split(n, a, "/") }
+                    tolower(a[k]) == tolower(ENVIRON["N"]) { sub(/^\.\//, "", n); print "    --only \"" n "\"" }' <<<"$index" | head -5)
+                [[ -n $near ]] && printf '  Did you mean:\n%s\n' "$near" >&2
+            done
+            rmdir -- "$INTO" 2>/dev/null
+            exit 1
+        fi
+        [[ -n $err ]] && printf '%s\n' "$err" >&2
+        die "unpacking failed (wrong key or a damaged archive)"
+    fi
+    rm -f -- "$INTO/.bpd-restore.err"
     count=$(find "$INTO" -path "$INTO/.bpd-restore.*" -prune -o -type f -print | wc -l)
 else
     peel 0 <"$FILE" >"$INTO/$base" || die "decoding $NAME failed (wrong key, or a damaged archive)"
