@@ -1,6 +1,8 @@
 # Changelog
 
-## 2.3.0 (2026-12-22)
+## 2.3.1 (2026-12-22)
+
+2.3.0 was not released; everything in it is here.
 
 ### When you upgrade
 
@@ -38,6 +40,7 @@
   `bpd-doctor` tells you what to change.
 - `install.sh` shows the CLI's SHA-512 and asks before running it, and asks before changing your PATH.
 - Closing the terminal or pressing Ctrl-C stops the upload.
+- When a backup fails because the disk is full, the warning says so.
 - A backup started by the timer waits about a minute for the network.
 - A set with both `only_on_change = yes` and `exclude =` makes one extra backup after you upgrade.
 

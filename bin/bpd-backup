@@ -212,7 +212,8 @@ only_unreadable() {
 # why_failed ERR_FILE -> what went wrong, and for a file tar could not read, what to do.
 why_failed() {
     local -a files
-    mapfile -t files < <(sed -n 's/^tar: \(.*\): Cannot [a-z]*: .*/\1/p' "$1" | sort -u)
+    # Files only: from a timer, tar also says "-: Cannot write" when zstd or age stopped.
+    mapfile -t files < <(sed -n 's/^tar: \(\.\|\.\/.*\): Cannot [a-z]*: .*/\1/p' "$1" | sort -u)
     if (( ${#files[@]} )); then
         printf 'cannot read %s' "${files[0]}"
         (( ${#files[@]} > 1 )) && printf ' and %d more (see %s)' $(( ${#files[@]} - 1 )) "$LOG"

@@ -39,6 +39,8 @@ rm -f "$H/src/locked"
 printf '#!/bin/sh\necho "zstd: No space left on device" >&2\nexit 1\n' >"$STUB/zstd"; chmod +x "$STUB/zstd"
 in_home "bpd-backup s" >/dev/null
 check "a full disk is named too" has "$(in_home bpd-check)" "No space left"
+in_home "trap '' PIPE; bpd-backup s" >/dev/null    # as systemd runs it
+check "from a timer as well" has "$(in_home bpd-check)" "No space left"
 rm "$STUB/zstd"
 
 in_home "umask 022; bpd-backup s" >/dev/null

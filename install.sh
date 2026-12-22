@@ -45,7 +45,7 @@ if [[ $1 == --uninstall ]]; then
     is_kit "$DEST" && rm -rf -- "${DEST:?}" && echo "removed $DEST"
     units="$HOME/.config/systemd/user"
     # Named one by one: systemctl disable takes no wildcards.
-    mapfile -t timers < <(cd "$units/timers.target.wants" 2>/dev/null && compgen -G 'bpd-*.timer')
+    mapfile -t timers < <(cd "$units/timers.target.wants" 2>/dev/null && compgen -G 'bpd-*.timer' | sort)
     if (( ${#timers[@]} )); then
         if yes_no "Turn off the backup timers too? They fail without the kit."; then
             systemctl --user disable --now "${timers[@]}" 2>/dev/null
