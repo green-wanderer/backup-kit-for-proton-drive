@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.3.2 (2026-12-23)
+
+### When you upgrade
+
+- Run `bash install.sh` from the new version.
+- **Upgrading from before 2.3.1, and you back up your home folder?** `~/Downloads` and `~/snap` may be
+  missing from your backups. Then run `bpd-doctor` to see what is left out. To back them up, delete their
+  `exclude =` lines in `~/.config/bpd-backup/sets/SET.conf`. The 2.3.1 notes below have the other steps.
+
+### New
+
+- `bpd-init` warns you if the folder is over 10 GB, because every backup uploads all of it.
+- The README says who the kit is for, and what Proton asks about repeated uploads.
+
 ## 2.3.1 (2026-12-22)
 
 2.3.0 was not released; everything in it is here.

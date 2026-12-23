@@ -5,8 +5,14 @@
 Automatic, encrypted backups of a Linux folder to Proton Drive. It backs up every day,
 keeps older copies, warns you when something is wrong, and lets you test that the backups restore.
 
+## Is this for you?
+
 For Linux users with a Proton Drive account who are OK typing a few commands.
-**Every backup is a full copy**, not just what changed, so it needs several times the folder's size on Drive.
+
+- **Best for folders up to about 10 GB.** Every backup uploads a full copy. Proton asks people not to
+  re-upload unchanged files, and may slow down accounts with heavy traffic.
+- **It needs several times the folder's size on Drive**, because it keeps older copies.
+- **Do not make it your only backup.** This is a young project, so keep another copy somewhere else.
 
 **Unofficial.** Not made, endorsed or supported by Proton AG, who own the names
 "Proton" and "Proton Drive".

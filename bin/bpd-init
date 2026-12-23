@@ -163,6 +163,12 @@ new_config() {
         say "About $(numfmt --to=iec "$bytes") before compression. Every copy is a full copy."
         say "  1) standard: up to 18 copies (7 days, 4 weeks, 6 months, 1 year), about $(numfmt --to=iec $((bytes * 18)))"
         say "  2) light:    up to 6 copies  (3 days, 2 weeks, 1 month),           about $(numfmt --to=iec $((bytes * 6)))"
+        if (( bytes > 10 * 1073741824 )); then
+            say $'\n'"This will upload up to about $(numfmt --to=iec "$bytes") every day. Proton asks people not to re-upload"
+            say "unchanged files, and may slow down accounts with heavy traffic. To choose a smaller folder,"
+            say "press Ctrl-C and run bpd-init again. To back up weekly instead, see \"Scheduling\" in"
+            say "$(readlink -f "$HERE/..")/docs/manual.md"$'\n'
+        fi
         hours=$(( bytes / 1250000 / 3600 ))    # 10 Mbit/s, a modest home upload
         if (( bytes / 1250000 > $(seconds "$PUSH_TIMEOUT") )); then
             say $'\n'"This may be too big to upload in time. At 10 Mbit/s it takes about $hours hours,"
